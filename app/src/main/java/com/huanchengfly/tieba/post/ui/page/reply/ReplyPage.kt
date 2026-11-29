@@ -325,9 +325,14 @@ internal fun ReplyPageContent(
                 .joinToString("\n") { image ->
                     "#(pic,${image.picId ?: 0},${image.picInfo?.originPic?.width ?: 0},${image.picInfo?.originPic?.height ?: 0})"
                 }
+            val replyContent = if (subPostId == null || subPostId == 0L) {
+                getText()
+            } else {
+                "回复 #(reply, ${replyUserPortrait}, ${replyUserName}) :${getText()}"
+            }
             viewModel.send(
                 ReplyUiIntent.Send(
-                    "${getText()}\n$imageContent",
+                    "$replyContent\n$imageContent",
                     forumId,
                     forumName,
                     threadId,
