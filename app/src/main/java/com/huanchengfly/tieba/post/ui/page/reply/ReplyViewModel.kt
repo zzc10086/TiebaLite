@@ -22,20 +22,24 @@ import com.huanchengfly.tieba.post.arch.UiIntent
 import com.huanchengfly.tieba.post.arch.UiState
 import com.huanchengfly.tieba.post.components.ImageUploader
 import com.huanchengfly.tieba.post.repository.AddPostRepository
-import com.huanchengfly.tieba.post.utils.FileUtil
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.flatMapConcat
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.withContext
+import java.io.File
 import javax.inject.Inject
 
 enum class ReplyPanelType {
@@ -168,19 +172,45 @@ class ReplyViewModel @Inject constructor() :
         }
 
         private fun ReplyUiIntent.UploadImages.producePartialChange() =
-            ImageUploader(forumName)
-                .uploadImages(
-                    imageUris.map {
-                        FileUtil.getRealPathFromUri(
-                            App.INSTANCE,
-                            Uri.parse(it)
-                        )
-                    },
-                    isOriginImage
-                )
-                .map<List<UploadPictureResultBean>, ReplyPartialChange.UploadImages> {
-                    ReplyPartialChange.UploadImages.Success(it)
+            flow {
+                val tempFiles = mutableListOf<File>()
+                try {
+                    // Photo Picker and SAF providers return content:// URIs. They do not
+                    // necessarily expose a filesystem path through MediaStore.DATA, so copy
+                    // each selected image into the app cache before passing it to ImageUploader.
+                    withContext(Dispatchers.IO) {
+                        imageUris.forEachIndexed { index, imageUri ->
+                            val tempFile = File.createTempFile(
+                                "reply_image_${index}_",
+                                ".img",
+                                App.INSTANCE.cacheDir
+                            )
+                            tempFiles.add(tempFile)
+                            val inputStream = App.INSTANCE.contentResolver
+                                .openInputStream(Uri.parse(imageUri))
+                                ?: throw IllegalStateException("无法读取所选图片")
+                            inputStream.use { input ->
+                                tempFile.outputStream().use { output ->
+                                    input.copyTo(output)
+                                }
+                            }
+                            check(tempFile.length() > 0L) { "所选图片文件为空" }
+                        }
+                    }
+
+                    emitAll(
+                        ImageUploader(forumName)
+                            .uploadImages(tempFiles.map { it.absolutePath }, isOriginImage)
+                            .map<List<UploadPictureResultBean>, ReplyPartialChange.UploadImages> {
+                                ReplyPartialChange.UploadImages.Success(it)
+                            }
+                    )
+                } finally {
+                    withContext(Dispatchers.IO) {
+                        tempFiles.forEach { it.delete() }
+                    }
                 }
+            }
                 .onStart { emit(ReplyPartialChange.UploadImages.Start) }
                 .catch {
                     it.printStackTrace()
