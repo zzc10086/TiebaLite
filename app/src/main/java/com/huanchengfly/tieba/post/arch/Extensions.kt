@@ -7,7 +7,7 @@ import androidx.compose.runtime.InternalComposeApi
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.currentComposer
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
@@ -27,6 +27,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.cancellable
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -51,22 +52,32 @@ inline fun <reified T : UiState, A> Flow<T>.collectPartialAsState(
     prop1: KProperty1<T, A>,
     initial: A,
 ): State<A> {
-    return produceState(
-        initialValue = initial,
-        key1 = this,
-        key2 = prop1,
-        key3 = initial
-    ) {
-        this@collectPartialAsState
+    @Suppress("UNCHECKED_CAST")
+    val stateFlow = this as? StateFlow<T>
+    val state = remember(this, prop1, if (stateFlow != null) Unit else initial) {
+        mutableStateOf(
+            if (stateFlow != null) prop1.get(stateFlow.value) else initial
+        )
+    }
+    LaunchedEffect(this, prop1) {
+        val partialFlow = this@collectPartialAsState
             .map {
                 prop1.get(it)
             }
             .distinctUntilChanged()
-            .flowOn(Dispatchers.IO)
-            .collect {
-                value = it
+        if (stateFlow != null) {
+            partialFlow.collect {
+                state.value = it
             }
+        } else {
+            partialFlow
+                .flowOn(Dispatchers.IO)
+                .collect {
+                    state.value = it
+                }
+        }
     }
+    return state
 }
 
 @Composable
